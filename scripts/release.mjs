@@ -352,11 +352,12 @@ function checkCompatDeclarations(ctx) {
   const issues = [];
   const notes = [];
   const pkg = ctx.pkg;
+  const dshRange = pkg.engines?.dsh ?? pkg.dsh?.engines?.dsh;
 
-  if (!pkg.dsh?.engines?.dsh) {
-    issues.push('缺少 `dsh.engines.dsh`（生态惯例声明；dshmarket 实际读 peer 并集，但两者都要有）');
+  if (!dshRange) {
+    issues.push('缺少 `engines.dsh`（DSH 插件兼容声明；dshmarket 实际读 peer 并集，但两者都要有）');
   } else {
-    notes.push(`dsh.engines.dsh = ${pkg.dsh.engines.dsh}`);
+    notes.push(`engines.dsh = ${dshRange}`);
   }
 
   const peers = Object.entries(pkg.peerDependencies || {}).filter(([n]) => n.startsWith('@deepseek-ai/dsh'));
@@ -467,7 +468,7 @@ function renderEntry(ctx, version, date, changes, extraNotes = []) {
     for (const c of items) lines.push(`- ${c.subject}`);
     lines.push('');
   }
-  const dshRange = pkg.dsh?.engines?.dsh;
+  const dshRange = pkg.engines?.dsh ?? pkg.dsh?.engines?.dsh;
   lines.push('### 兼容性 (Compatibility)', '');
   if (dshRange) lines.push(`- DSH：\`${dshRange}\``);
   const nodeRange = pkg.engines?.node;

@@ -257,12 +257,12 @@ agent 调 dsh_restart（闸门开着）
 
 ## 兼容性
 
-- **要求**：DeepSeek Harness **≥ 0.2.3-alpha.2**（顶层 `engines.dsh`），
+- **要求**：DeepSeek Harness **≥ 0.2.3-alpha.3**（顶层 `engines.dsh`），
   Node **`^24.22.3 || >=26.13.1`**。
-- **构建与测试**：在 **0.2.3-alpha.2** + Node 26.13.1 上通过宿主路由、真实重启助手与
+- **构建与测试**：在 **0.2.3-alpha.3** + Node 26.13.1 上通过宿主路由、真实重启助手与
   构建后的客户端 bundle 测试。Desktop host 路径有单元测试（runtime 检测、asar cwd、
   `ELECTRON_RUN_AS_NODE`），但尚未在真实 Desktop 构建里点过，仍需一次实机验收。
-  同时尚未把仓库安装进线上 web profile，部署前还需更新 profile 并做一次真实重启。
+  线上 web profile 已链接本仓库，仍需做一次真实重启验收。
 - **平台**：只在 **macOS** 上实测过。macOS 且宿主由 launchd 托管时走 `launchctl kickstart -k`；
   其它平台自动落到「分离助手自拉起」路径（代码里对 launchd 有平台守卫，Linux / Windows 未实测）。
   桌面通知也只在 macOS 上发出（其它平台静默跳过，请求本身照样落盘）。

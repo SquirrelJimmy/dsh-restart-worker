@@ -1,7 +1,7 @@
 /**
  * dsh-restart-worker build config: node-half lib bundle plus the browser client bundle
- * (lib/client.js — the closure-factory artifact for the GUI's
- * __ModuleLoader__, served at /plugins/dsh-restart-worker/client.js).
+ * (lib/client.js — the closure-factory artifact for the GUI's __ModuleLoader__,
+ * served through the client-modules combo route under /plugins).
  *
  * The detached helper (helper/restart-helper.mjs) is hand-written plain ESM and
  * ships as-is: it has to be runnable by bare `node` even when the profile that

@@ -282,14 +282,14 @@ an agent calls dsh_restart (gate on)
 
 ## Compatibility
 
-- **Requires** DeepSeek Harness **≥ 0.2.3-alpha.2** (declared as top-level
+- **Requires** DeepSeek Harness **≥ 0.2.3-alpha.3** (declared as top-level
   `engines.dsh`) and Node **`^24.22.3 || >=26.13.1`**.
-- **Built and tested against**: **0.2.3-alpha.2** on Node 26.13.1; the suite
+- **Built and tested against**: **0.2.3-alpha.3** on Node 26.13.1; the suite
   covers the host route wiring, the real restart helper and the emitted client
   bundle. The Desktop host path is unit-tested (runtime detection, asar cwd,
   `ELECTRON_RUN_AS_NODE`) but has not been exercised in a live Desktop build, so
   a real Desktop click remains the final acceptance step. The live web profile
-  has not been updated by this repository's test run either.
+  links this checkout; a real restart remains the final acceptance step there.
 - **Platforms**: only **macOS** has actually been exercised. When the host is
   launchd-managed, the helper delegates with `launchctl kickstart -k`; elsewhere
   it falls back to relaunching the same command itself (the launchd path is

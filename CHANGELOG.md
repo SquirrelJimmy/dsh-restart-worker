@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
+### ⚠️ 破坏性变更 (BREAKING)
+
+- 升级到 **DSH 0.2.3-alpha.3 Web profile**：客户端改为 React 19，要求 DSH
+  `>=0.2.3-alpha.3`，不再兼容 React 18 客户端。
+
+### 兼容性 (Compatibility)
+
+- 适配 **DSH 0.2.3-alpha.3** 的 Web profile：客户端构建切到 React 19 类型与
+  运行时外部模块表，移除已不存在的 `@deepseek-ai/dsh-client-runtime` 注入；
+  DSH 开发/peer 依赖与 `engines.dsh` 同步提升到 `0.2.3-alpha.3`。
+
+### 迁移说明 (Migration)
+
+- 先将 DSH 升级到 `0.2.3-alpha.3` 或更高版本，再安装或升级本插件；旧 React 18
+  客户端不再受支持。
+
 ## [0.4.0] - 2026-11-24
 
 ### 新增 (Added)
