@@ -1,6 +1,6 @@
 {
   "name": "dsh-restart-worker",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "One-click restart for DeepSeek Harness: a web button (plus a dsh_restart agent tool) hands the relaunch to a detached helper that waits for the port to free, relaunches the exact same command, streams the new host's output, auto-reconnects the page — and shows the boot errors in a recovery console when the new host dies",
   "type": "module",
   "main": "lib/index.js",
@@ -44,7 +44,7 @@
   "license": "MIT",
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
-    "dsh": ">=0.2.3-alpha.3"
+    "dsh": ">=0.2.3-alpha.4"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsdown",
@@ -57,27 +57,27 @@
     "verify:full": "node scripts/portability.mjs --health /api/dsh-restart/probe --restart-route /api/dsh-restart/restart"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0-alpha.2",
-    "@deepseek-ai/dsh-client-connection": "^0.2.3-alpha.3",
-    "@deepseek-ai/dsh-client-ui-settings": "^0.2.3-alpha.3",
-    "@deepseek-ai/dsh-client-ui-sidebar": "^0.2.3-alpha.3",
-    "@deepseek-ai/dsh-host-webserver": "^0.2.3-alpha.3",
-    "@deepseek-ai/dsh-system-prompt": "^0.2.3-alpha.3",
-    "@deepseek-ai/dsh-tools": "^0.2.3-alpha.3",
+    "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+    "@deepseek-ai/dsh-client-connection": "^0.2.3-alpha.4",
+    "@deepseek-ai/dsh-client-ui-settings": "^0.2.3-alpha.4",
+    "@deepseek-ai/dsh-client-ui-sidebar": "^0.2.3-alpha.4",
+    "@deepseek-ai/dsh-host-webserver": "^0.2.3-alpha.4",
+    "@deepseek-ai/dsh-system-prompt": "^0.2.3-alpha.4",
+    "@deepseek-ai/dsh-tools": "^0.2.3-alpha.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0-alpha.2",
-    "@deepseek-ai/dsh-client-connection": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-client-ui-renderer": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-client-ui-settings": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-client-ui-sidebar": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-host-webserver": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-llm": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
+    "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+    "@deepseek-ai/dsh-client-connection": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-client-ui-settings": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-client-ui-sidebar": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-client-ui-slots": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-host-webserver": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.4",
     "@types/node": "^22.20.0",
     "@types/react": "~19.3.3",
     "@types/react-dom": "~19.3.0",

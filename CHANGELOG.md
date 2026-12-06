@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-06
+
+### ⚠️ 破坏性变更 (BREAKING)
+
+- 适配 **DSH 0.2.3-alpha.4**：`engines.dsh` 与 DSH peer 依赖的兼容下限提升到
+  `0.2.3-alpha.4`，不再声明兼容更早的 alpha.3 profile。
+
+### 兼容性 (Compatibility)
+
+- 客户端继续把 `react`、`react-dom`、`react-dom/client`、`react/jsx-runtime`
+  保持为 external；React 19 运行时改由 alpha.4 的
+  `@deepseek-ai/dsh-client-ui-react` row 在浏览器模块表中提供。
+- DSH 开发依赖与 `@deepseek-ai/cordis` 同步升级到 `0.2.3-alpha.4` /
+  `4.2.0-alpha.3`；typecheck、构建与全部测试套件在 alpha.4 下通过。
+
 ## [0.5.0] - 2026-12-01
 
 ### ⚠️ 破坏性变更 (BREAKING)

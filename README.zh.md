@@ -257,9 +257,9 @@ agent 调 dsh_restart（闸门开着）
 
 ## 兼容性
 
-- **要求**：DeepSeek Harness **≥ 0.2.3-alpha.3**（顶层 `engines.dsh`），
+- **要求**：DeepSeek Harness **≥ 0.2.3-alpha.4**（顶层 `engines.dsh`），
   Node **`^24.22.3 || >=26.13.1`**。
-- **构建与测试**：在 **0.2.3-alpha.3** + Node 26.13.1 上通过宿主路由、真实重启助手与
+- **构建与测试**：在 **0.2.3-alpha.4** + Node 26.13.1 上通过宿主路由、真实重启助手与
   构建后的客户端 bundle 测试。Desktop host 路径有单元测试（runtime 检测、asar cwd、
   `ELECTRON_RUN_AS_NODE`），但尚未在真实 Desktop 构建里点过，仍需一次实机验收。
   线上 web profile 已链接本仓库，仍需做一次真实重启验收。

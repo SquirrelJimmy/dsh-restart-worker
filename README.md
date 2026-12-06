@@ -282,9 +282,9 @@ an agent calls dsh_restart (gate on)
 
 ## Compatibility
 
-- **Requires** DeepSeek Harness **≥ 0.2.3-alpha.3** (declared as top-level
+- **Requires** DeepSeek Harness **≥ 0.2.3-alpha.4** (declared as top-level
   `engines.dsh`) and Node **`^24.22.3 || >=26.13.1`**.
-- **Built and tested against**: **0.2.3-alpha.3** on Node 26.13.1; the suite
+- **Built and tested against**: **0.2.3-alpha.4** on Node 26.13.1; the suite
   covers the host route wiring, the real restart helper and the emitted client
   bundle. The Desktop host path is unit-tested (runtime detection, asar cwd,
   `ELECTRON_RUN_AS_NODE`) but has not been exercised in a live Desktop build, so
