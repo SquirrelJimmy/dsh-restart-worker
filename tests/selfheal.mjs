@@ -295,6 +295,20 @@ check('an unknown index answer is not treated as 401', t.getState().authRequired
 
 await reset()
 
+// B5. The host answers before its cookie check settles: a transient 401 must
+// not freeze the elapsed counter or leave the overlay stuck after auth recovers.
+console.log('\nB5. 首次 401 后登录恢复：遮罩必须继续走完')
+scenario.probe = 'up'
+scenario.index = 401
+scenario.mint = false
+await t.startRestart('transient auth regression', 'test')
+await sleep(1_200)
+check('a transient 401 marks the page unauthenticated', t.getState().authRequired === true)
+scenario.index = 200
+await sleep(3_400)
+check('the auth retry clears the 401 and reloads the page', reloads === 1, String(reloads))
+await reset()
+
 // --- C. 重启窗口内的刷新守卫（beforeunload） ---------------------------------------
 
 console.log('\nC. 重启窗口内的刷新守卫（beforeunload）')

@@ -118,8 +118,8 @@ const RELOAD_DELAY_MS = 700
 /** Re-probe cadence for a failed state — the host may come back on its own. */
 const FAILED_PROBE_MS = 3_000
 
-/** How often a 401 page refreshes its recovery link (the token can change again). */
-const AUTH_RECHECK_MS = 15_000
+/** How often a 401 page retries the cookie check while the new host settles. */
+const AUTH_RECHECK_MS = 2_000
 
 /** How long a self-heal notice stays on screen. */
 const NOTICE_MS = 12_000
@@ -399,7 +399,17 @@ export async function checkAuth(): Promise<boolean> {
 function startAuthTicker(): void {
   if (authTicker !== null) return
   authTicker = setInterval(() => {
-    void checkAuth()
+    void checkAuth().then((authenticated) => {
+      // A host can answer the probe a moment before its cookie check settles.
+      // Once the retry succeeds, finish the restart instead of leaving the
+      // overlay stuck on "DSH 已就绪" with the old 401 note.
+      if (!authenticated || state.phase !== 'ready' || state.reloadAt !== null) return
+      if (state.config?.autoReload === false) {
+        setState({ note: '已重新登录，点击「刷新页面」加载新代码。' })
+        return
+      }
+      scheduleReload()
+    })
   }, AUTH_RECHECK_MS)
 }
 
@@ -427,11 +437,15 @@ async function probeOnce(): Promise<void> {
     // The host answered. Only now is it safe to judge the page's authentication.
     const authenticated = await checkAuth()
     setState({ phase: 'ready', helper: null, error: '' })
-    stopLoops()
-    clearPersisted()
     if (!authenticated) {
       // Booting fine but this tab's cookie is gone: a reload would land on the
       // plain-text 401 page, so keep the page alive and show the recovery path.
+      // Keep the elapsed ticker running (the wait is not over yet) and leave the
+      // auth ticker to retry; a transient 401 must not freeze the count at 7 s.
+      if (prober !== null) {
+        clearTimeout(prober)
+        prober = null
+      }
       setState({
         reloadAt: null,
         note: state.authUrl !== ''
@@ -440,6 +454,8 @@ async function probeOnce(): Promise<void> {
       })
       return
     }
+    stopLoops()
+    clearPersisted()
     if (state.config?.autoReload === false) {
       setState({ note: '新宿主已就绪，点击「刷新页面」加载新代码。' })
     } else {

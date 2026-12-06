@@ -280,13 +280,11 @@ function Overlay() {
 
           {errorText !== '' ? <div className="dshrst-err">{errorText}</div> : null}
 
-          {state.helper !== null || tail.length > 0 ? (
+          {state.phase === 'waiting' || state.phase === 'failed' || state.helper !== null || tail.length > 0 ? (
             <pre className="dshrst-log" ref={logRef}>
               {tail.length > 0 ? tail.join('\n') : '（等待新进程输出…）'}
             </pre>
-          ) : (
-            <div className="dshrst-muted">等待新进程输出…（旧进程退出后，重启助手会接管并记录日志）</div>
-          )}
+          ) : null}
 
           <div className="dshrst-muted" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             {state.logFile !== '' ? <span>日志：{state.logFile}</span> : null}
