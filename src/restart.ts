@@ -41,16 +41,24 @@ import {
 export type RuntimeKind = 'web' | 'desktop'
 
 /**
- * Why Desktop hosts are never restarted by this plugin.
+ * What the helper needs to restart DSH Desktop as a whole.
  *
- * DSH Desktop owns the host as a child process: any exit the app did not ask
- * for is treated as a crash (recovery dialog + crash report), and the app
- * never adopts the host a restart helper spawns, so the window would end up
- * talking to a host that is already gone. Restarting the app is the only
- * supported path there, so the request is refused instead of half-done.
+ * A Desktop host is a child of Electron's main process, bound to it by a
+ * private IPC channel and a per-launch credential. Replacing only the host
+ * makes Electron treat the exit as a crash and leaves the window talking to
+ * the wrong host, so Desktop restarts the whole app: stop the main process,
+ * then relaunch the app bundle / executable and let it boot its own host.
  */
-export const DESKTOP_RESTART_REFUSAL =
-  'DSH Desktop 由应用托管宿主：插件重启会让应用把宿主退出判定为崩溃并弹出恢复窗口。请退出应用后重新打开，应用会一并重启宿主；Web/CLI 宿主仍可原地重启。'
+export interface DesktopRestartSpec {
+  /** Electron main process that owns this host (`process.ppid` in the host). */
+  parentPid: number
+  /** How long the helper waits for the app to exit before reporting a failure. */
+  quitTimeoutMs: number
+  /** Executable that starts the app again (`/usr/bin/open` on macOS). */
+  relaunchFile: string
+  relaunchArgs: string[]
+  relaunchCwd: string
+}
 
 /** Everything the panel needs to describe the running host. */
 export interface HostInfo {
@@ -158,6 +166,8 @@ export interface RestartSpec {
   observeLog: string
   /** Single self-contained report the helper writes when a boot fails. */
   failureReport: string
+  /** Present only for DSH Desktop hosts. */
+  desktop?: DesktopRestartSpec
 }
 
 /**
@@ -284,6 +294,16 @@ export function launchSignature(
   }
 }
 
+/**
+ * The `.app` bundle enclosing an Electron executable, when there is one.
+ * macOS needs `open -n <bundle>` to start a second instance through
+ * LaunchServices; spawning the binary inside the bundle is not equivalent.
+ */
+function desktopAppBundle(file: string): string | null {
+  const match = /^(.*\.app)(?:\/|$)/.exec(file)
+  return match?.[1] ?? null
+}
+
 /** Describe the running host. */
 export async function hostInfo(options: {
   port: number
@@ -366,6 +386,7 @@ export async function buildSpec(options: {
   const job = options.launchd ?? null
   const env = { ...process.env }
   if (runtime === 'desktop') env.ELECTRON_RUN_AS_NODE = '1'
+  const bundle = runtime === 'desktop' && process.platform === 'darwin' ? desktopAppBundle(signature.file) : null
   return {
     port: options.port,
     host: options.host,
@@ -395,6 +416,17 @@ export async function buildSpec(options: {
     kickDelayMs: 1_200,
     observeLog: job === null ? '' : job.stderrPath !== '' ? job.stderrPath : job.stdoutPath,
     failureReport: failureReportPath(),
+    ...(runtime === 'desktop'
+      ? {
+          desktop: {
+            parentPid: process.ppid,
+            quitTimeoutMs: 15_000,
+            relaunchFile: bundle === null ? signature.file : '/usr/bin/open',
+            relaunchArgs: bundle === null ? [] : ['-n', bundle],
+            relaunchCwd: signature.cwd,
+          },
+        }
+      : {}),
   }
 }
 
@@ -548,12 +580,6 @@ export async function requestRestart(options: {
     return fail('配置 restartMode=launchd，但没有检测到管理本宿主的 launchd 任务（XPC_SERVICE_NAME 未设置或 launchctl print 失败）')
   }
 
-  // Desktop owns its host: killing it only makes the app show its crash
-  // recovery dialog and leaves the helper's host orphaned (see the constant).
-  if (desktop) {
-    return fail(DESKTOP_RESTART_REFUSAL)
-  }
-
   const helper = helperPath()
   try {
     await access(helper, constants.R_OK)
@@ -589,7 +615,7 @@ export async function requestRestart(options: {
   await appendHistory(record, config.historyLimit).catch(() => undefined)
   const resumeToken = await issueResumeGrant(process.pid).catch(() => '')
 
-  const exitInMs = options.exitDelayMs ?? 700
+  const exitInMs = desktop ? 0 : (options.exitDelayMs ?? 700)
   return {
     ok: true,
     error: '',
@@ -604,6 +630,12 @@ export async function requestRestart(options: {
     mode,
     record,
     commit: async () => {
+      if (desktop) {
+        // The helper stops the Desktop main process after this reply lands.
+        // Exiting here would make Electron treat the host as crashed before
+        // the app gets a chance to quit cleanly.
+        return
+      }
       if (mode === 'launchd') {
         // The helper owns the kick (it waits for the reply to land first); this
         // process simply stops serving when launchd terminates it. Nothing to do

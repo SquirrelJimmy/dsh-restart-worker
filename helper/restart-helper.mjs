@@ -121,6 +121,16 @@ const OBSERVE_LOG = typeof spec.observeLog === 'string' ? spec.observeLog : ''
  * the process that is still writing it.
  */
 const KICK_DELAY_MS = Math.max(0, Number(spec.kickDelayMs) || 1_200)
+/**
+ * DSH Desktop: the host is a child of Electron's main process and cannot be
+ * replaced on its own, so a Desktop restart stops the main process and
+ * relaunches the app. Web/CLI hosts leave this null.
+ */
+const DESKTOP =
+  spec.runtime === 'desktop' && spec.desktop !== null && typeof spec.desktop === 'object'
+    ? spec.desktop
+    : null
+const DESKTOP_QUIT_TIMEOUT_MS = Math.max(1_000, Number(DESKTOP?.quitTimeoutMs) || 15_000)
 
 // ------------------------------------------------------------- status + logs
 
@@ -222,6 +232,8 @@ function snapshot() {
     ok: true,
     helper: 'dsh-restart',
     helperPid: process.pid,
+    runtime: spec.runtime ?? 'web',
+    desktopPid: DESKTOP === null ? null : (Number(DESKTOP.parentPid) || null),
     mode: MODE,
     phase,
     attempt,
@@ -356,6 +368,44 @@ async function waitPortFree(port, host, timeoutMs) {
     if (Date.now() >= deadline) return false
     await sleep(200)
   }
+}
+
+/** Resolve true while `pid` is still a live process (signal 0 probe). */
+function isAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+/** Poll until `pid` exits or the budget runs out. */
+async function waitPidGone(pid, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (!isAlive(pid)) return true
+    if (Date.now() >= deadline) return false
+    await sleep(200)
+  }
+}
+
+/** Ask a leftover process to stop, escalating to SIGKILL after the grace window. */
+async function terminatePid(pid, graceMs) {
+  if (!isAlive(pid)) return true
+  try {
+    process.kill(pid, 'SIGTERM')
+  } catch {
+    /* it may have exited between the probe and the signal */
+  }
+  if (await waitPidGone(pid, graceMs)) return true
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    /* already gone */
+  }
+  return waitPidGone(pid, 1_000)
 }
 
 /** Poll until the port answers, bailing out early when the child died. */
@@ -551,9 +601,9 @@ const HTML = `<!doctype html>
   var badge=$('badge'), kv=$('kv'), log=$('log'), errCard=$('errCard'), errPre=$('err'),
       errCount=$('errCount'), hint=$('hint'), logMeta=$('logMeta')
   var dshUrl = '/', lastLog = '', opened = false
-  var LABEL = { 'waiting-port-free':'等待旧进程退出', starting:'正在启动', 'waiting-ready':'等待就绪',
+  var LABEL = { 'waiting-port-free':'等待旧进程退出', 'stopping-desktop':'正在退出桌面应用', starting:'正在启动', 'waiting-ready':'等待就绪',
                 ready:'已就绪', retrying:'正在重试', failed:'启动失败' }
-  var CLASS = { 'waiting-port-free':'b-run', starting:'b-run', 'waiting-ready':'b-run',
+  var CLASS = { 'waiting-port-free':'b-run', 'stopping-desktop':'b-run', starting:'b-run', 'waiting-ready':'b-run',
                 ready:'b-ok', retrying:'b-wait', failed:'b-bad' }
   function esc(t){ return String(t).replace(/[&<>]/g, function(c){ return ({'&':'&amp;','<':'&lt;','>':'&gt;'})[c] }) }
   function render(s){
@@ -582,8 +632,12 @@ const HTML = `<!doctype html>
       errPre.innerHTML = errs.map(function(e){ return '<span class="err">' + esc(e.text) + '</span>' }).join('\\n')
     } else { errCard.style.display = 'none' }
     if (s.phase === 'ready'){
-      hint.textContent = '新进程已就绪，正在跳转…'
-      if (!opened){ opened = true; setTimeout(function(){ location.href = dshUrl }, 800) }
+      if (s.runtime === 'desktop') {
+        hint.textContent = 'DSH Desktop 已重新启动，重启助手即将退出。'
+      } else {
+        hint.textContent = '新进程已就绪，正在跳转…'
+        if (!opened){ opened = true; setTimeout(function(){ location.href = dshUrl }, 800) }
+      }
     } else if (s.phase === 'failed'){
       hint.textContent = '启动失败：请根据上方报错修复后点「重试启动」。'
     } else {
@@ -818,6 +872,113 @@ async function observeSettle(follow) {
   }
 }
 
+/**
+ * Restart DSH Desktop as a whole.
+ *
+ * Electron owns the host child and binds it to the window with a private IPC
+ * channel and a per-launch credential. Killing only the host makes Electron
+ * show its crash-recovery dialog and leaves any replacement host orphaned, so
+ * the helper asks the main process to quit, waits for it (and the old host) to
+ * exit, then starts the app again the same way a user would.
+ *
+ * @returns 'ready' once the app relaunch has been handed off, else 'failed'.
+ */
+async function desktopRestart() {
+  if (DESKTOP === null) {
+    failure = { kind: 'desktop', message: 'Desktop 重启缺少 desktop 交接信息。' }
+    record(`[dsh-restart] ${failure.message}`, 'sys')
+    persist()
+    return 'failed'
+  }
+  const mainPid = Number(DESKTOP.parentPid)
+  if (!Number.isInteger(mainPid) || mainPid <= 1 || mainPid === process.pid || mainPid === Number(spec.oldPid)) {
+    failure = {
+      kind: 'desktop',
+      message: `无法识别 DSH Desktop 主进程（parentPid=${String(DESKTOP.parentPid)}）；请手动完全退出并重新打开桌面应用。`,
+    }
+    record(`[dsh-restart] ${failure.message}`, 'sys')
+    persist()
+    return 'failed'
+  }
+
+  record(`[dsh-restart] desktop: stopping DSH Desktop main pid ${mainPid}`, 'sys')
+  setPhase('stopping-desktop', `waiting for DSH Desktop (pid ${mainPid}) to quit`)
+  // Give the HTTP response announcing this restart time to reach the page
+  // before the app starts tearing down its window.
+  if (KICK_DELAY_MS > 0) await sleep(KICK_DELAY_MS)
+  if (isAlive(mainPid)) {
+    try {
+      process.kill(mainPid, 'SIGTERM')
+    } catch (error) {
+      record(`[dsh-restart] desktop: cannot signal pid ${mainPid}: ${String(error?.message ?? error)}`, 'sys')
+    }
+  }
+  const quitBudget = attempt === 1 ? DESKTOP_QUIT_TIMEOUT_MS : Math.min(DESKTOP_QUIT_TIMEOUT_MS, 5_000)
+  if (!(await waitPidGone(mainPid, quitBudget))) {
+    failure = {
+      kind: 'desktop-quit',
+      message: `DSH Desktop 主进程（pid ${mainPid}）没有退出，可能仍在等待确认或已取消退出。请手动完全退出桌面应用后点「重试启动」。`,
+    }
+    record(`[dsh-restart] ${failure.message}`, 'sys')
+    persist()
+    return 'failed'
+  }
+
+  // Electron main is gone. Its host child normally exits on IPC disconnect;
+  // make sure it is not left behind holding the old port.
+  const oldPid = Number(spec.oldPid)
+  if (Number.isInteger(oldPid) && oldPid > 1 && isAlive(oldPid)) {
+    record(`[dsh-restart] desktop: stopping leftover host pid ${oldPid}`, 'sys')
+    await terminatePid(oldPid, KILL_GRACE_MS)
+  }
+
+  const file = typeof DESKTOP.relaunchFile === 'string' ? DESKTOP.relaunchFile : ''
+  const argv = Array.isArray(DESKTOP.relaunchArgs) ? DESKTOP.relaunchArgs.map(String) : []
+  if (file === '') {
+    failure = { kind: 'desktop-launch', message: 'DSH Desktop 已退出，但没有可用的重新启动命令。' }
+    record(`[dsh-restart] ${failure.message}`, 'sys')
+    persist()
+    return 'failed'
+  }
+  const relaunchEnv = { ...(spec.env ?? process.env) }
+  delete relaunchEnv.ELECTRON_RUN_AS_NODE
+  delete relaunchEnv.DSH_RESTART_HELPER_PID
+  const cwd =
+    typeof DESKTOP.relaunchCwd === 'string' && DESKTOP.relaunchCwd !== ''
+      ? DESKTOP.relaunchCwd
+      : typeof spec.cwd === 'string' && spec.cwd !== ''
+        ? spec.cwd
+        : process.cwd()
+  record(`[dsh-restart] desktop: relaunching ${file} ${argv.join(' ')}`, 'sys')
+  setPhase('starting', 'relaunching DSH Desktop')
+  let spawnError = null
+  try {
+    const child = spawn(file, argv, { cwd, env: relaunchEnv, detached: true, stdio: 'ignore' })
+    childPid = child.pid ?? null
+    child.on('error', (error) => {
+      spawnError = error
+      failure = { kind: 'desktop-launch', message: `重新拉起 DSH Desktop 失败：${String(error?.message ?? error)}` }
+      record(`[dsh-restart] ${failure.message}`, 'sys')
+      persist()
+    })
+    child.unref()
+  } catch (error) {
+    failure = { kind: 'desktop-launch', message: `重新拉起 DSH Desktop 失败：${String(error?.message ?? error)}` }
+    record(`[dsh-restart] ${failure.message}`, 'sys')
+    persist()
+    return 'failed'
+  }
+  persist()
+  // `open` (macOS) or a direct spawn reports an immediate failure through the
+  // child's 'error' event; give that a moment to land before claiming success.
+  await sleep(1_500)
+  if (spawnError !== null) return 'failed'
+  readyAt = Date.now()
+  setPhase('ready', 'DSH Desktop has been relaunched')
+  persist()
+  return 'ready'
+}
+
 /** One launch attempt; resolves 'ready' | 'failed'. */
 async function attemptBoot() {
   if (MODE === 'observe') return observeBoot()
@@ -880,6 +1041,20 @@ async function main() {
     runKick()
   }
 
+  if (DESKTOP !== null) {
+    for (;;) {
+      const outcome = await desktopRestart()
+      if (outcome === 'ready') return finish()
+      if (attempt < MAX_ATTEMPTS) {
+        attempt++
+        await sleep(1500)
+        continue
+      }
+      setPhase('failed', 'all attempts exhausted — the recovery console stays up for inspection')
+      if ((await waitForManualRetry()) === 'ready') return finish()
+    }
+  }
+
   setPhase('waiting-port-free', `waiting for ${HOST}:${PORT} to free up`)
   // In observe mode the owner is restarting the host right now: the port will
   // be free for the length of one process boot. Never kill a pid we do not own.
@@ -922,6 +1097,16 @@ async function waitForManualRetry() {
     await sleep(500)
     if (requestRecheck) {
       requestRecheck = false
+      if (DESKTOP !== null) {
+        // Desktop is relaunched by the helper, not detected by probing the old
+        // port: a manual recheck after the user quit the app is another try.
+        attempt = 1
+        failure = null
+        childExit = null
+        errors.length = 0
+        record('[dsh-restart] manual desktop retry requested', 'sys')
+        return 'retry'
+      }
       if (await portOpen(PORT, HOST)) {
         readyAt = Date.now()
         setPhase('ready', 'the port is answering again')

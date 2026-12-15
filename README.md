@@ -137,26 +137,33 @@ why a restart request waits for your click by default.
 
 ### DSH Desktop
 
-The same plugin installs in DSH Desktop, but it does **not** restart there:
-Desktop owns the DSH host as an Electron child process, so the app treats any
-host exit it did not start as a crash — it shows 「应用无法启动或已意外停止」
-and files a crash report, and it never adopts the host a restart helper spawns.
-The desktop surface is a read-only host summary; to restart, quit the app and
-open it again, which brings up a fresh host.
+The same plugin restarts DSH Desktop too. Desktop owns the DSH host as an
+Electron child process and binds it to the window with a private IPC channel
+and a per-launch credential, so replacing only the host does not work: the app
+treats that exit as a crash and never adopts a host a helper spawns. Desktop
+therefore restarts the whole app:
 
+- Clicking 「重启 DSH Desktop」 asks the detached restart helper to quit the app
+  (Electron shows its normal quit confirmation when a session is busy), wait
+  for the app and old host to exit, and then reopen the app automatically; the
+  new window loads with the fresh host. If the app does not exit (for example
+  the confirmation was cancelled), the helper does not force-kill it: the
+  recovery console reports the failure, and after quitting the app manually
+  「重试启动」 asks the helper to reopen it.
 - The sidebar button opens a host drawer on the right instead of the Web
   popover. It shows the host PID, parent (Electron) PID, port, versions, uptime,
-  helper state and the last restart; there is no restart button.
-- The settings card switches to the same host summary when the host reports
+  helper state, the last restart and the 「重启 DSH Desktop」 button.
+- The settings card switches to the same host panel when the host reports
   `runtime: desktop`; it is the fallback entry if the sidebar is collapsed.
-- The `dsh_restart` tool and the `/restart` route refuse on Desktop and say why;
-  nothing kills the host.
+- The `dsh_restart` tool and the `/restart` route also work on Desktop and
+  restart the whole app; an agent still needs the user's explicit consent.
 - The recovery console remains local-only (`http://127.0.0.1:3099`). A remote
   Desktop session that loses its login must sign in again; it cannot read the
   local token entry.
 
-An app-level update (Electron shell, native dependencies) still needs a full
-quit and reopen. This button only replaces the DSH host process.
+Web/CLI hosts still restart only the host process, without quitting the
+terminal or service manager. Plugin and app-level updates take effect through
+the whole-app restart above on Desktop.
 
 ### Restarting it yourself
 

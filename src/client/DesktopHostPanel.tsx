@@ -1,9 +1,11 @@
 /**
  * Desktop-only host surface.
  *
- * In DSH Desktop the DSH host is a child process. Restarting it is enough to
- * reload this plugin, and it keeps the Electron window (and any unsaved shell
- * state) alive. This panel deliberately does not try to relaunch the app.
+ * DSH Desktop binds the DSH host to Electron's main process through a private
+ * IPC channel and a per-launch credential. Restarting only the host would look
+ * like a crash to the app and leave the window pointing at the wrong host, so
+ * the Desktop surface restarts the whole app: the helper stops Electron, then
+ * relaunches the app and its host together.
  */
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 
@@ -14,6 +16,7 @@ import {
   decidePending,
   loadApproval,
   refreshConfig,
+  startRestart,
   useRestartState,
 } from './state.ts'
 
@@ -173,7 +176,7 @@ export interface DesktopHostPanelProps {
   onClose?: () => void
 }
 
-/** Desktop host summary and the only restart action it needs. */
+/** Desktop host summary and the whole-app restart action. */
 export function DesktopHostPanel(props: DesktopHostPanelProps) {
   const { variant = 'settings', onClose } = props
   const live = useRestartState()
@@ -205,6 +208,7 @@ export function DesktopHostPanel(props: DesktopHostPanelProps) {
     }
   }, [])
 
+  const restarting = live.phase === 'requesting' || live.phase === 'waiting'
   const helper = live.helper ?? status?.helper ?? null
   const helperAlive = live.helper !== null || status?.helperAlive === true
   const approval = live.approval
@@ -216,10 +220,10 @@ export function DesktopHostPanel(props: DesktopHostPanelProps) {
       <div style={S.header}>
         <div>
           <h3 style={S.title}>
-            DSH Host
+            DSH Desktop
             <span style={S.badge}>Desktop</span>
           </h3>
-          <p style={S.intro}>宿主由 DSH Desktop 应用托管，插件不重启它。</p>
+          <p style={S.intro}>重启整个桌面应用：应用会退出并自动重新打开，宿主随应用一起重启。</p>
         </div>
         {variant === 'drawer' ? (
           <button type="button" style={S.close} onClick={onClose} aria-label="关闭">
@@ -235,17 +239,26 @@ export function DesktopHostPanel(props: DesktopHostPanelProps) {
         <ApprovalCard
           approval={approval}
           busy={live.approvalBusy}
-          subject="DSH Host"
+          subject="DSH Desktop"
           onDecide={(decision) => {
             void decidePending(decision)
           }}
         />
       ) : null}
 
-      <p style={S.note}>
-        应用会把宿主退出判定为崩溃并弹出恢复窗口，所以这里不提供重启。要重启请退出应用后重新打开，
-        Electron 主进程会一并拉起新的宿主。
-      </p>
+      <button
+        type="button"
+        style={S.primary}
+        disabled={restarting}
+        onClick={() => {
+          void (async () => {
+            await refreshConfig()
+            void startRestart('desktop 宿主面板点击重启', 'desktop')
+          })()
+        }}
+      >
+        {restarting ? '正在重启 DSH Desktop…' : '重启 DSH Desktop'}
+      </button>
 
       {host === undefined ? (
         <p style={S.note}>正在读取宿主状态…</p>
@@ -275,11 +288,13 @@ export function DesktopHostPanel(props: DesktopHostPanelProps) {
       )}
 
       <p style={S.note}>
-        本面板只读：显示宿主状态与历史，不发起重启。
+        {live.phase === 'waiting'
+          ? '桌面应用正在退出并重新打开；若应用弹出退出确认（例如有未完成的会话），请在应用窗口里确认。'
+          : '重启会先退出 DSH Desktop，再自动重新打开整个应用；若有未完成的会话，应用可能先弹出退出确认。'}
       </p>
 
       <div style={S.footer}>
-        <span style={S.note}>恢复控制台仅本机可访问。</span>
+        <span style={S.note}>重启助手失败时会保留恢复控制台。</span>
         {status?.consoleUrl ? (
           <a
             href={status.consoleUrl}

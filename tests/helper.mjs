@@ -408,6 +408,137 @@ console.log('E. a healthy boot that prints error-shaped noise stays ready')
   check('no failure was recorded', status.failure === null || status.failure === undefined, JSON.stringify(status.failure))
 }
 
+console.log('\n[F] Desktop 重启：退出主进程并重新拉起应用')
+{
+  const fallback = await freePort()
+  const parent = spawn(
+    process.execPath,
+    ['-e', "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000)"],
+    { stdio: 'ignore' },
+  )
+  spawned.push(parent.pid)
+  const marker = path.join(HOME, 'desktop-relaunched.txt')
+  const relaunchScript = path.join(HOME, 'fake-relaunch.mjs')
+  await writeFile(relaunchScript, "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.argv[2], 'relaunched')\n")
+  const helperPid = await startHelper(HOME, {
+    runtime: 'desktop',
+    port: await freePort(),
+    host: '127.0.0.1',
+    url: 'http://127.0.0.1:1',
+    file: process.execPath,
+    args: [],
+    cwd: HOME,
+    env: { PATH: process.env.PATH },
+    oldPid: 0,
+    logFile: path.join(HOME, 'desktop.log'),
+    statusFile: path.join(HOME, 'desktop-status.json'),
+    failureReport: path.join(HOME, 'desktop-failure.md'),
+    fallbackPort: fallback,
+    bootTimeoutMs: 5_000,
+    maxAttempts: 1,
+    killGraceMs: 1_000,
+    portFreeTimeoutMs: 3_000,
+    lingerMs: 3_000,
+    readyConfirmMs: 300,
+    bootWatchMs: 2_500,
+    ringLines: 300,
+    kickDelayMs: 100,
+    dshVersion: 'test',
+    profile: 'desktop',
+    desktop: {
+      parentPid: parent.pid,
+      quitTimeoutMs: 3_000,
+      relaunchFile: process.execPath,
+      relaunchArgs: [relaunchScript, marker],
+      relaunchCwd: HOME,
+    },
+  })
+  spawned.push(helperPid)
+  const status = await pollJson(
+    `http://127.0.0.1:${fallback}/status`,
+    (value) => value.phase === 'ready',
+    20_000,
+    'desktop restart must reach ready',
+  )
+  let markerText = ''
+  for (let i = 0; i < 20 && markerText === ''; i++) {
+    try {
+      markerText = await readFile(marker, 'utf8')
+    } catch {
+      await sleep(100)
+    }
+  }
+  let parentAlive = true
+  try {
+    process.kill(parent.pid, 0)
+  } catch {
+    parentAlive = false
+  }
+  check('desktop helper reports ready', status.phase === 'ready', status.phase)
+  check('desktop helper exposes its runtime and main pid', status.runtime === 'desktop' && status.desktopPid === parent.pid)
+  check('desktop main process received SIGTERM and exited', !parentAlive)
+  check('desktop app relaunch command ran', markerText === 'relaunched', markerText)
+}
+
+console.log('\n[G] Desktop 重启：主进程未退出时报告失败而不强杀')
+{
+  const fallback = await freePort()
+  const parent = spawn(
+    process.execPath,
+    ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"],
+    { stdio: 'ignore' },
+  )
+  spawned.push(parent.pid)
+  const helperPid = await startHelper(HOME, {
+    runtime: 'desktop',
+    port: await freePort(),
+    host: '127.0.0.1',
+    url: 'http://127.0.0.1:1',
+    file: process.execPath,
+    args: [],
+    cwd: HOME,
+    env: { PATH: process.env.PATH },
+    oldPid: 0,
+    logFile: path.join(HOME, 'desktop-stuck.log'),
+    statusFile: path.join(HOME, 'desktop-stuck-status.json'),
+    failureReport: path.join(HOME, 'desktop-stuck-failure.md'),
+    fallbackPort: fallback,
+    bootTimeoutMs: 5_000,
+    maxAttempts: 1,
+    killGraceMs: 500,
+    portFreeTimeoutMs: 2_000,
+    lingerMs: 3_000,
+    readyConfirmMs: 300,
+    bootWatchMs: 1_000,
+    ringLines: 300,
+    kickDelayMs: 0,
+    dshVersion: 'test',
+    profile: 'desktop',
+    desktop: {
+      parentPid: parent.pid,
+      quitTimeoutMs: 800,
+      relaunchFile: process.execPath,
+      relaunchArgs: [],
+      relaunchCwd: HOME,
+    },
+  })
+  spawned.push(helperPid)
+  const status = await pollJson(
+    `http://127.0.0.1:${fallback}/status`,
+    (value) => value.phase === 'failed',
+    15_000,
+    'a main process that ignores SIGTERM must surface as failed',
+  )
+  let parentAlive = true
+  try {
+    process.kill(parent.pid, 0)
+  } catch {
+    parentAlive = false
+  }
+  check('desktop helper does not SIGKILL an unresponsive app', parentAlive)
+  check('desktop failure explains the manual retry path', String(status.failure?.message ?? '').includes('重试启动'), JSON.stringify(status.failure))
+}
+
 await sleep(200)
 for (const pid of spawned) {
   if (typeof pid !== 'number' || pid <= 0) continue

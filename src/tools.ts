@@ -20,7 +20,6 @@ import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { loadConfig, readHistory } from './config.ts'
 import { createApproval, notifyApproval, readApproval } from './approval.ts'
 import {
-  DESKTOP_RESTART_REFUSAL,
   hostInfo,
   newestLogFile,
   readHelperStatus,
@@ -173,7 +172,7 @@ export function restartTool(ctx: ToolContext): ToolDefinition {
   return defineTool({
     name: 'dsh_restart',
     description:
-      '请求重启 DSH 宿主。**本工具默认不会自己重启**：它只提交一个「待批准请求」，由用户本人在网页面板「设置 → 重启」（或侧边栏「重启」入口）亲手点「批准并重启」之后，才交给分离的重启助手执行（助手会等端口释放后用完全相同的命令拉起新的 DSH，并提供恢复控制台，默认 http://127.0.0.1:3099）。因此：①调用前仍必须先征得用户明确同意，并设 confirm: true（这只是你的声明，不构成许可，工具不会据此直接重启）；②提交后**必须在回复里告诉用户去点确认**，并说明原因；③返回 pendingApproval: true 表示请求已提交、**宿主尚未重启**，不要重复提交。只有在用户把 requireApproval 配置关掉（显式撤销闸门）时，本工具才会直接执行重启。**一旦真重启，当前回合与当前会话的连接会立即中断。** 桌面端（DSH Desktop 托管宿主）不支持本工具：宿主是应用子进程，插件重启会让应用弹出崩溃恢复窗口，请让用户退出应用后重新打开。',
+      '请求重启 DSH 宿主。**本工具默认不会自己重启**：它只提交一个「待批准请求」，由用户本人在网页面板「设置 → 重启」（或侧边栏「重启」入口）亲手点「批准并重启」之后，才交给分离的重启助手执行（助手会等端口释放后用完全相同的命令拉起新的 DSH，并提供恢复控制台，默认 http://127.0.0.1:3099）。因此：①调用前仍必须先征得用户明确同意，并设 confirm: true（这只是你的声明，不构成许可，工具不会据此直接重启）；②提交后**必须在回复里告诉用户去点确认**，并说明原因；③返回 pendingApproval: true 表示请求已提交、**宿主尚未重启**，不要重复提交。只有在用户把 requireApproval 配置关掉（显式撤销闸门）时，本工具才会直接执行重启。**一旦真重启，当前回合与当前会话的连接会立即中断。** 在 DSH Desktop 上，重启的是整个桌面应用：应用会退出并自动重新打开（若有未完成的会话可能弹出退出确认），随后页面随新窗口重新加载；因此调用前必须确认用户接受桌面应用退出并重新打开。',
     parameters: {
       confirm: { type: 'boolean', description: '必须为 true 才提交请求（表示你已向用户说明并征得其同意）' },
       reason: { type: 'string', description: '重启原因（会展示在待批准卡片与重启历史里，用户据此决定是否批准）' },
@@ -223,20 +222,6 @@ export function restartTool(ctx: ToolContext): ToolDefinition {
         }
       }
       const { config } = await loadConfig()
-      if (ctx.endpoint.runtime === 'desktop') {
-        return {
-          ok: false,
-          scheduled: false,
-          pendingApproval: false,
-          approvalId: '',
-          expiresAt: '',
-          message: '未重启：' + DESKTOP_RESTART_REFUSAL,
-          helperPid: 0,
-          logFile: '',
-          consoleUrl: '',
-          exitInMs: 0,
-        }
-      }
       const reason = typeof input.reason === 'string' && input.reason !== '' ? input.reason : 'agent tool'
       const origin = typeof input.origin === 'string' && input.origin !== '' ? input.origin : ''
       const ttlMs = config.approvalTtlMinutes * 60_000
@@ -301,17 +286,22 @@ export function restartTool(ctx: ToolContext): ToolDefinition {
       }
       // The tool result has to land before the process goes away.
       void outcome.commit()
+      const desktop = ctx.endpoint.runtime === 'desktop'
       return {
         ok: true,
         scheduled: true,
         pendingApproval: false,
         approvalId: '',
         expiresAt: '',
-        message:
-          `已安排重启（原因：${reason}；方式：${outcome.mode === 'launchd' ? 'launchd 托管重启' : '分离助手自拉起'}）。重启助手 pid ${outcome.helperPid ?? '?'}` +
-          `${outcome.mode === 'launchd' ? '，由助手在回包后 kickstart 托管任务' : `，约 ${outcome.exitInMs}ms 后本进程退出`}；` +
-          `新宿主启动日志：${outcome.logFile}；若启动失败，恢复控制台 http://${ctx.endpoint.host}:${outcome.fallbackPort} 会显示报错。` +
-          '当前回合将随进程结束而中断，网页端会自动重连刷新。',
+        message: desktop
+          ? `已安排重启 DSH Desktop（原因：${reason}；方式：分离助手重启桌面应用）。重启助手 pid ${outcome.helperPid ?? '?'}，` +
+            '它会在回包后请求桌面应用退出，并自动重新打开应用（若应用在等待退出确认，需要用户确认或手动退出后点恢复控制台重试）；' +
+            `重启日志：${outcome.logFile}；若启动失败，恢复控制台 http://${ctx.endpoint.host}:${outcome.fallbackPort} 会显示报错。` +
+            '当前回合将随桌面应用退出而中断。'
+          : `已安排重启（原因：${reason}；方式：${outcome.mode === 'launchd' ? 'launchd 托管重启' : '分离助手自拉起'}）。重启助手 pid ${outcome.helperPid ?? '?'}` +
+            `${outcome.mode === 'launchd' ? '，由助手在回包后 kickstart 托管任务' : `，约 ${outcome.exitInMs}ms 后本进程退出`}；` +
+            `新宿主启动日志：${outcome.logFile}；若启动失败，恢复控制台 http://${ctx.endpoint.host}:${outcome.fallbackPort} 会显示报错。` +
+            '当前回合将随进程结束而中断，网页端会自动重连刷新。',
         helperPid: outcome.helperPid ?? 0,
         logFile: outcome.logFile,
         consoleUrl: outcome.fallbackUrl,

@@ -197,6 +197,19 @@ check(
   desktopSpec.env.ELECTRON_RUN_AS_NODE === '1',
   desktopSpec.env.ELECTRON_RUN_AS_NODE,
 )
+check('desktop spec carries the owning main pid', desktopSpec.desktop?.parentPid === process.ppid, String(desktopSpec.desktop?.parentPid))
+check(
+  'desktop spec relaunches the app, not the host CLI',
+  desktopSpec.desktop !== undefined &&
+    desktopSpec.desktop.relaunchFile !== '' &&
+    !desktopSpec.desktop.relaunchArgs.includes(asarEntry),
+  JSON.stringify(desktopSpec.desktop),
+)
+check(
+  'desktop spec has a bounded quit wait',
+  desktopSpec.desktop !== undefined && desktopSpec.desktop.quitTimeoutMs > 0,
+  String(desktopSpec.desktop?.quitTimeoutMs),
+)
 
 console.log('helper guards')
 
