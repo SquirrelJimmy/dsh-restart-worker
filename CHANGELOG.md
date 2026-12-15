@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-15
+
 ### 修复 (Fixes)
 
 - 恢复 DSH Desktop 重启：0.6.1 误将桌面端改为只读。Desktop 宿主通过私有 IPC 与
@@ -14,6 +16,12 @@
   「重启 DSH Desktop」入口与说明。
 - 新增 Desktop helper 测试：验证主进程收到 SIGTERM 后助手拉起应用，以及主进程
   未退出时报告失败而不强杀。
+
+### 兼容性 (Compatibility)
+
+- DSH：`>=0.2.3-alpha.4`
+- Node：`^24.22.3 || >=26.13.1`
+- DSH peer：`^0.2.3-alpha.4 || ^0.3.0-rc.1`
 
 ## [0.6.1] - 2026-12-15
 
