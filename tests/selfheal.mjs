@@ -93,6 +93,8 @@ const scenario = {
   authUrl: 'http://127.0.0.1:3080/?token=FRESH',
   /** true when the token URL mints a cookie (its 303 lands), false when it fails. */
   mint: true,
+  /** true when the restart-page resume cookie is still valid for this tab. */
+  resume: false,
   /** 'ok' | 'down' */
   restart: 'ok',
 }
@@ -122,6 +124,16 @@ globalThis.fetch = async (input, init = {}) => {
       pid: 4321,
     })
   }
+  if (url === '/api/dsh-restart/resume') {
+    if (!scenario.resume) return json(403, { error: 'restart resume grant is missing or expired' })
+    return json(200, {
+      ok: true,
+      authUrl: scenario.authUrl,
+      origin: 'http://127.0.0.1:3080',
+      port: 3080,
+      pid: 4321,
+    })
+  }
   if (url === '/api/dsh-restart/status') {
     return json(200, {
       ok: true,
@@ -132,6 +144,7 @@ globalThis.fetch = async (input, init = {}) => {
     })
   }
   if (url === '/api/dsh-restart/restart') {
+    if (scenario.restart === 'unauthorized') return json(401, { error: 'unauthorized' })
     if (scenario.restart !== 'ok') throw new TypeError('fetch failed')
     return json(202, {
       ok: true,
@@ -144,6 +157,9 @@ globalThis.fetch = async (input, init = {}) => {
       restartingAt: new Date().toISOString(),
       oldPid: 4321,
     })
+  }
+  if (url === '/api/dsh-restart/connected') {
+    return json(200, { ok: true, marked: false })
   }
   if (url === 'http://127.0.0.1:3080/?token=FRESH') {
     // The in-place exchange: the host answers 303 with Set-Cookie. `mint: false`
@@ -180,6 +196,7 @@ async function reset() {
   t.dismiss()
   scenario.probe = 'up'
   scenario.index = 200
+  scenario.resume = false
   scenario.restart = 'ok'
   scenario.mint = true
   await t.checkAuth() // clears the 401 ticker when authenticated
@@ -235,6 +252,22 @@ await reset()
 
 console.log('\nB. 命中 401 → 原地换回 cookie（换不到才给链接）')
 
+// B0. The restart-page resume cookie is the only credential a remote tab can
+// present after the host restarts. It must be tried before the local-only /auth
+// route and must heal the page without navigating.
+scenario.probe = 'up'
+scenario.index = 401
+scenario.resume = true
+scenario.mint = true
+await t.checkAuth()
+check('a restart resume cookie re-authenticates the tab', t.getState().authRequired === false, String(t.getState().authRequired))
+check(
+  'the resume route is consulted before the local-only fallback',
+  fetchCalls.some((call) => call.url === '/api/dsh-restart/resume'),
+  JSON.stringify(fetchCalls),
+)
+await reset()
+
 // B1. The exchange itself fails (no provider, network hiccup): the page must stay
 // put and offer the address, never navigate into the host's plain-text 401.
 scenario.probe = 'up'
@@ -267,6 +300,7 @@ scenario.index = 401
 await t.resumeIfPending()
 check('an in-flight restart is resumed while the host is down', t.getState().phase === 'waiting', t.getState().phase)
 scenario.probe = 'up'
+ t.noteConnectionRestored()
 await t.checkNow()
 check('a recovered host still reports ready', t.getState().phase === 'ready', t.getState().phase)
 check('the tab is authenticated again without a copy step', t.getState().authRequired === false)
@@ -295,18 +329,66 @@ check('an unknown index answer is not treated as 401', t.getState().authRequired
 
 await reset()
 
-// B5. The host answers before its cookie check settles: a transient 401 must
-// not freeze the elapsed counter or leave the overlay stuck after auth recovers.
-console.log('\nB5. 首次 401 后登录恢复：遮罩必须继续走完')
+// B5. The new host serves its index before its auth provider is live, so the
+// first seconds after a restart answer 401. The overlay must keep loading
+// through that window instead of flashing the "login lost" card.
+console.log('\nB5. 宿主启动窗口内的瞬时 401：遮罩必须保持加载态')
 scenario.probe = 'up'
 scenario.index = 401
 scenario.mint = false
 await t.startRestart('transient auth regression', 'test')
+t.noteConnectionRestored()
 await sleep(1_200)
-check('a transient 401 marks the page unauthenticated', t.getState().authRequired === true)
+check('a transient 401 keeps the overlay loading', t.getState().authRequired === false, String(t.getState().authRequired))
+check('...and the restart is still waiting', t.getState().phase === 'waiting', t.getState().phase)
 scenario.index = 200
-await sleep(3_400)
-check('the auth retry clears the 401 and reloads the page', reloads === 1, String(reloads))
+await sleep(3_000)
+check('the auth retry finishes the restart and reloads', reloads === 1, String(reloads))
+await reset()
+
+// B5b. A slow boot can answer 401 well past the old 6s grace window. There is no
+// hard timeout any more: the overlay stays loading, exposes a manual login link,
+// and finishes on its own as soon as the host's auth provider answers.
+console.log('\nB5b. 401 超过旧 6 秒宽限期：保持加载与手动入口，认证恢复后自动完成')
+scenario.probe = 'up'
+scenario.index = 401
+scenario.mint = false
+await t.startRestart('surviving auth regression', 'test')
+t.noteConnectionRestored()
+await sleep(7_200)
+check('a slow-boot 401 stays in loading instead of a login-lost card', t.getState().authRequired === false, String(t.getState().authRequired))
+check('the restart is still waiting for auth', t.getState().phase === 'waiting', t.getState().phase)
+check('the pending note offers the manual login entry', t.getState().note.includes('登录入口'), t.getState().note)
+scenario.index = 200
+await sleep(3_000)
+check('once auth answers the restart finishes and reloads', reloads === 1, String(reloads))
+await reset()
+
+// B5c. A restart request refused as unauthenticated is a real logout and must
+// surface the login card immediately; the next successful check clears it.
+console.log('\nB5c. 重启请求本身返回 401：立即显示登录入口')
+scenario.restart = 'unauthorized'
+await t.startRestart('unauthorized restart regression', 'test')
+check('an unauthorized restart request surfaces the login card', t.getState().authRequired === true, String(t.getState().authRequired))
+scenario.restart = 'ok'
+scenario.index = 200
+await t.checkAuth()
+check('a valid cookie clears the login card again', t.getState().authRequired === false, String(t.getState().authRequired))
+await reset()
+
+// B6. The browser sees its transport reconnect before the HTTP probe settles.
+// That transition alone must finish the restart; the overlay cannot rely on a
+// status request that may still race the new Host generation.
+console.log('\nB6. 浏览器重连事件：不依赖探测接口也要刷新')
+scenario.probe = 'down'
+scenario.restart = 'ok'
+await t.startRestart('connection restore regression', 'test')
+check('a restart in flight waits for the host', t.getState().phase === 'waiting', t.getState().phase)
+t.noteConnectionRestored()
+await sleep(20)
+check('a reconnected browser schedules the reload', t.getState().reloadAt !== null, String(t.getState().reloadAt))
+await sleep(900)
+check('the reconnect path reloads exactly once', reloads === 1, String(reloads))
 await reset()
 
 // --- C. 重启窗口内的刷新守卫（beforeunload） ---------------------------------------
@@ -348,6 +430,7 @@ check(
 // Once the host answers, the page reloads itself: the guard must be inert again
 // or it would prompt the user out of our own recovery.
 scenario.probe = 'up'
+t.noteConnectionRestored()
 await t.checkNow()
 check('a recovered host lands in ready', t.getState().phase === 'ready', t.getState().phase)
 unload = unloadEvent()

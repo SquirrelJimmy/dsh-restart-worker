@@ -8,7 +8,7 @@
  * would end this test process — tests/handoff.mjs covers that path for real.
  */
 
-import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -86,9 +86,9 @@ console.log('route table')
 
 check('every advertised endpoint is registered', routes.length === Object.keys(RESTART_API).length, String(routes.length))
 check('route paths are exact', routes.every((route) => route.kind === 'exact'))
-const anonymousRoutes = new Set([RESTART_API.probe, RESTART_API.auth, RESTART_API.goto])
+const anonymousRoutes = new Set([RESTART_API.probe, RESTART_API.auth, RESTART_API.resume, RESTART_API.goto])
 check(
-  'only probe/auth/goto are anonymous',
+  'only probe/auth/resume/goto are anonymous',
   routes.every((route) => route.auth === (anonymousRoutes.has(route.path) ? 'anonymous' : 'required')),
   routes.map((route) => `${route.path}=${route.auth}`).join(', '),
 )
@@ -173,6 +173,32 @@ const authForwarded = await call(authRoutes, RESTART_API.auth, { headers: { 'x-f
 check('the auth route refuses forwarded requests', authForwarded.status === 403, String(authForwarded.status))
 const authPost = await call(authRoutes, RESTART_API.auth, { method: 'POST' })
 check('POST /auth is refused (405)', authPost.status === 405, String(authPost.status))
+
+console.log('resume grant (restart-page recovery)')
+
+const resumeGrant = {
+  version: 1,
+  token: 'test-resume-token',
+  oldPid: 1,
+  createdAt: Date.now(),
+  expiresAt: Date.now() + 60_000,
+}
+await writeFile(path.join(HOME, 'resume-grant.json'), JSON.stringify(resumeGrant), { mode: 0o600 })
+const resumeOk = await call(routes, RESTART_API.resume, {
+  headers: { cookie: 'dsh-restart-resume=' + resumeGrant.token },
+})
+check('a valid resume cookie reaches the route', resumeOk.status === 200 && resumeOk.json.ok === true, String(resumeOk.status))
+check('a resume response degrades to an empty token with no provider', resumeOk.json.authUrl === '', String(resumeOk.json.authUrl))
+check('missing resume cookie is refused', (await call(routes, RESTART_API.resume)).status === 403)
+check(
+  'an invalid resume cookie is refused',
+  (
+    await call(routes, RESTART_API.resume, {
+      headers: { cookie: 'dsh-restart-resume=expired-token' },
+    })
+  ).status === 403,
+)
+check('POST /resume is refused (405)', (await call(routes, RESTART_API.resume, { method: 'POST' })).status === 405)
 
 console.log('stable entry (the address worth bookmarking locally)')
 
@@ -293,6 +319,34 @@ check('history is ok', history.json.ok === true && Array.isArray(history.json.hi
   )
   const own = await call(routes, RESTART_API.status)
   check('...but our own restart in flight is claimed', own.json.helperAlive === true, JSON.stringify(own.json.helper))
+  await rm(statusPath(), { force: true })
+}
+
+// The container entrypoint restarts the whole container, so the detached
+// helper dies before it can write its final status. The new Host finishes that
+// record when the page reports that its connection came back.
+{
+  const startedAt = new Date(Date.now() - 1_500).toISOString()
+  await writeFile(
+    statusPath(),
+    JSON.stringify({
+      ok: true,
+      helper: 'dsh-restart',
+      helperPid: 999_999_999,
+      phase: 'waiting-ready',
+      oldPid: 999_001,
+      childPid: null,
+      startedAt,
+      elapsedMs: 0,
+      readyAt: null,
+      statusFile: statusPath(),
+      fallbackPort: TEST_FALLBACK_PORT,
+    }),
+  )
+  const connected = await call(routes, RESTART_API.connected, { method: 'POST' })
+  const finished = JSON.parse(await readFile(statusPath(), 'utf8'))
+  check('a reconnected page finishes a stale helper record', connected.status === 200 && connected.json.marked === true)
+  check('...and the status is no longer waiting-ready', finished.phase === 'ready' && typeof finished.readyAt === 'string')
   await rm(statusPath(), { force: true })
 }
 

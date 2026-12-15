@@ -76,8 +76,11 @@ why a restart request waits for your click by default.
   token, so an old tab's URL is refused with 401 once its cookie is gone. A local
   page swaps the current process's token for a cookie **in place** (same
   authority as the tab, no navigation) and reloads only after the tab really
-  authenticates. A remote page cannot read the token; it is shown a short
-  "sign in again" message and the normal DSH login page.
+  authenticates. The tab that requested the restart also gets a **10-minute
+  HttpOnly resume cookie** and recovers through an anonymous resume route, so a
+  remote restart does not force a re-login. Other remote pages, or a page after
+  the grant expires, still get the short "sign in again" message and the normal
+  DSH login page; the launch token is never exposed publicly.
 - **Bookmarkable local entry**: on loopback, `GET /api/dsh-restart/goto` answers
   303 with a *relative* Location carrying the current process's token, so the one
   URL that never expires is also the one that works on any local authority.
@@ -134,20 +137,20 @@ why a restart request waits for your click by default.
 
 ### DSH Desktop
 
-The same plugin works in DSH Desktop, with a separate surface because the host
-model is different: Desktop runs the DSH host as a child process, so restarting
-the plugin replaces **the host**, not the Electron app. The window and the
-desktop shell stay open; the page reconnects when the new host answers.
+The same plugin installs in DSH Desktop, but it does **not** restart there:
+Desktop owns the DSH host as an Electron child process, so the app treats any
+host exit it did not start as a crash — it shows 「应用无法启动或已意外停止」
+and files a crash report, and it never adopts the host a restart helper spawns.
+The desktop surface is a read-only host summary; to restart, quit the app and
+open it again, which brings up a fresh host.
 
 - The sidebar button opens a host drawer on the right instead of the Web
   popover. It shows the host PID, parent (Electron) PID, port, versions, uptime,
-  helper state and the last restart, and its primary action is
-  「重启 DSH Host」.
+  helper state and the last restart; there is no restart button.
 - The settings card switches to the same host summary when the host reports
   `runtime: desktop`; it is the fallback entry if the sidebar is collapsed.
-- Pending agent requests use the same approval file and `/approval` route. The
-  card says 「批准并重启 Host」 and still requires your click; nothing restarts
-  before that.
+- The `dsh_restart` tool and the `/restart` route refuse on Desktop and say why;
+  nothing kills the host.
 - The recovery console remains local-only (`http://127.0.0.1:3099`). A remote
   Desktop session that loses its login must sign in again; it cannot read the
   local token entry.
@@ -283,10 +286,13 @@ an agent calls dsh_restart (gate on)
 ## Compatibility
 
 - **Requires** DeepSeek Harness **≥ 0.2.3-alpha.4** (declared as top-level
-  `engines.dsh`) and Node **`^24.22.3 || >=26.13.1`**.
-- **Built and tested against**: **0.2.3-alpha.4** on Node 26.13.1; the suite
-  covers the host route wiring, the real restart helper and the emitted client
-  bundle. The Desktop host path is unit-tested (runtime detection, asar cwd,
+  `engines.dsh`) and Node **`^24.22.3 || >=26.13.1`**. `peerDependencies`
+  spans `^0.2.3-alpha.4 || ^0.3.0-rc.1`, which is the range the plugin market
+  uses to decide compatibility.
+- **Built and tested against**: **0.3.0-rc.1** on Node 26.13.1; 0.2.3-alpha.4
+  stays inside the same peer range. The suite covers the host route wiring, the
+  real restart helper and the emitted client bundle. The Desktop host path is
+  unit-tested (runtime detection, asar cwd,
   `ELECTRON_RUN_AS_NODE`) but has not been exercised in a live Desktop build, so
   a real Desktop click remains the final acceptance step. The live web profile
   links this checkout; a real restart remains the final acceptance step there.
@@ -300,7 +306,7 @@ an agent calls dsh_restart (gate on)
 ## Tests
 
 ```sh
-pnpm test    # 287 assertions across eight suites
+pnpm test    # 301 assertions across eight suites
 ```
 
 - `smoke` — config store round-trip and clamping, history, log tailing with error

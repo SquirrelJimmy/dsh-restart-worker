@@ -14,7 +14,6 @@ import {
   decidePending,
   loadApproval,
   refreshConfig,
-  startRestart,
   useRestartState,
 } from './state.ts'
 
@@ -206,7 +205,6 @@ export function DesktopHostPanel(props: DesktopHostPanelProps) {
     }
   }, [])
 
-  const restarting = live.phase === 'requesting' || live.phase === 'waiting'
   const helper = live.helper ?? status?.helper ?? null
   const helperAlive = live.helper !== null || status?.helperAlive === true
   const approval = live.approval
@@ -221,7 +219,7 @@ export function DesktopHostPanel(props: DesktopHostPanelProps) {
             DSH Host
             <span style={S.badge}>Desktop</span>
           </h3>
-          <p style={S.intro}>只重启 Harness 宿主进程，不退出桌面应用。</p>
+          <p style={S.intro}>宿主由 DSH Desktop 应用托管，插件不重启它。</p>
         </div>
         {variant === 'drawer' ? (
           <button type="button" style={S.close} onClick={onClose} aria-label="关闭">
@@ -244,19 +242,10 @@ export function DesktopHostPanel(props: DesktopHostPanelProps) {
         />
       ) : null}
 
-      <button
-        type="button"
-        style={S.primary}
-        disabled={restarting}
-        onClick={() => {
-          void (async () => {
-            await refreshConfig()
-            void startRestart('desktop 宿主面板点击重启', 'desktop')
-          })()
-        }}
-      >
-        {restarting ? '正在重启 DSH Host…' : '重启 DSH Host'}
-      </button>
+      <p style={S.note}>
+        应用会把宿主退出判定为崩溃并弹出恢复窗口，所以这里不提供重启。要重启请退出应用后重新打开，
+        Electron 主进程会一并拉起新的宿主。
+      </p>
 
       {host === undefined ? (
         <p style={S.note}>正在读取宿主状态…</p>
@@ -286,9 +275,7 @@ export function DesktopHostPanel(props: DesktopHostPanelProps) {
       )}
 
       <p style={S.note}>
-        {live.phase === 'waiting'
-          ? '旧 host 正在退出；页面会自动重连，Electron 窗口不受影响。'
-          : '只影响 Harness host；桌面应用的主进程和窗口会保留。'}
+        本面板只读：显示宿主状态与历史，不发起重启。
       </p>
 
       <div style={S.footer}>

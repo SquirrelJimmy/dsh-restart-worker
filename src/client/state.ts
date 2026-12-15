@@ -10,7 +10,7 @@
  * The lifecycle:
  *
  *   requesting ──POST /api/dsh-restart/restart──▶ waiting
- *   waiting ──probe /api/dsh-restart/probe every N ms──▶ ready ──▶ location.reload()
+ *   waiting ──the host answers, then connection reports connected──▶ ready ──▶ location.reload()
  *   waiting ──helper reports failure──▶ failed (keeps probing; the helper can
  *                                       be retried from the overlay)
  *
@@ -28,8 +28,9 @@
  *      `/auth` endpoint can still hand back the current token, and this page
  *      swaps it for a cookie **in place** (same authority as the tab, no
  *      navigation), then reloads only once the tab really authenticates. A
- *      remote page cannot read that token: it falls back to the DSH login page,
- *      so a dead cookie can never become a reload into the plain-text 401 page.
+ *      remote page uses the short-lived HttpOnly resume cookie set on its own
+ *      restart response instead; it never reads the launch token directly, so
+ *      a dead cookie can never become a reload into the plain-text 401 page.
  */
 
 import { useSyncExternalStore } from 'react'
@@ -121,6 +122,13 @@ const FAILED_PROBE_MS = 3_000
 /** How often a 401 page retries the cookie check while the new host settles. */
 const AUTH_RECHECK_MS = 2_000
 
+/**
+ * Note shown while the restarted host is up but its auth provider is still
+ * settling. A 401 in this state is not treated as a logout, so the overlay
+ * stays in its loading state and keeps retrying until auth answers.
+ */
+export const AUTH_PENDING_NOTE = '宿主已恢复，正在确认登录状态…（若长时间未恢复，可用下方登录入口）'
+
 /** How long a self-heal notice stays on screen. */
 const NOTICE_MS = 12_000
 
@@ -167,6 +175,7 @@ let watchersInstalled = false
  * loop when cookies cannot be stored at all, so the manual link takes over.
  */
 let authExchangeTried = false
+let resumeExchangeTried = false
 
 /** Current snapshot (stable identity between mutations). */
 export function getState(): RestartState {
@@ -256,6 +265,7 @@ function stopLoops(): void {
     clearInterval(ticker)
     ticker = null
   }
+  stopAuthTicker()
   if (prober !== null) {
     clearTimeout(prober)
     prober = null
@@ -267,7 +277,9 @@ function stopLoops(): void {
 function startTicker(): void {
   if (ticker !== null) return
   ticker = setInterval(() => {
-    if (state.startedAt === 0) return
+    // A visible 401 card means the wait is over: freeze the counter instead of
+    // counting up behind a message that tells the user to log in again.
+    if (state.startedAt === 0 || state.authRequired) return
     setState({ elapsedMs: Date.now() - state.startedAt })
   }, 250)
 }
@@ -285,6 +297,20 @@ function scheduleReload(): void {
       /* ignore */
     }
   }, RELOAD_DELAY_MS)
+}
+
+/** Finish the wait once the new host is live and this page authenticates. */
+function finishReady(): void {
+  if (state.phase !== 'waiting' && state.phase !== 'failed') return
+  if (state.authRequired) return
+  stopLoops()
+  clearPersisted()
+  setState({ phase: 'ready', helper: null, error: '', reloadAt: null })
+  if (state.config?.autoReload === false) {
+    setState({ note: '新宿主已连接，点击「刷新页面」加载新代码。' })
+    return
+  }
+  scheduleReload()
 }
 
 /** Forget a finished restart; keep auth and config facts. */
@@ -349,7 +375,33 @@ function tokenUrlOnThisOrigin(fresh: string): string {
 }
 
 /**
- * Ask the host whether this page still authenticates, and remember the answer.
+ * Show the "login lost" card, or keep waiting while the new host is booting.
+ * Called with the freshest token URL this process could offer.
+ */
+function noteUnauthorized(authUrl: string): false {
+  const restarting = state.phase === 'waiting' || state.phase === 'failed'
+  if (restarting && !state.authRequired) {
+    // A 401 while a restart is in flight is not a logout yet: the new host
+    // serves its index before its auth provider is live. Keep the loading
+    // overlay and let the retry loop finish the restart once auth answers.
+    setState({
+      authUrl: authUrl !== '' ? authUrl : state.authUrl,
+      note: AUTH_PENDING_NOTE,
+    })
+    startAuthTicker()
+    return false
+  }
+  setState({
+    authRequired: true,
+    authUrl,
+    note: state.note === AUTH_PENDING_NOTE ? '' : state.note,
+  })
+  startAuthTicker()
+  return false
+}
+
+/**
+ * Ask the host whether this page still authenticates.
  *
  * Never throws: an unreachable host is "unknown", not "unauthenticated". When
  * the answer is 401, this page swaps the host's *current* launch token for a
@@ -357,20 +409,43 @@ function tokenUrlOnThisOrigin(fresh: string): string {
  * screen instead of an address the user has to copy. Only a 401 that survives
  * that exchange falls back to the clickable link.
  *
- * @returns true when the page is usable (authenticated or unknown).
+ * @returns the tri-state verdict; "unknown" keeps the caller waiting instead
+ *          of treating the page as either usable or logged out.
  */
-export async function checkAuth(): Promise<boolean> {
+async function probeAuth(): Promise<'authenticated' | 'unauthorized' | 'unknown'> {
   let verdict = await api.checkIndex()
   // A restart in flight means the host is down, not that the cookie is bad.
-  if (verdict === 'unknown' && state.phase !== 'idle') return true
+  if (verdict === 'unknown' && state.phase !== 'idle') return 'unknown'
   if (verdict !== 'unauthorized') {
     // Authenticated again: a later restart may heal this tab once more.
-    if (verdict === 'authenticated') authExchangeTried = false
+    if (verdict === 'authenticated') {
+      authExchangeTried = false
+      resumeExchangeTried = false
+    }
     if (state.authRequired) {
       stopAuthTicker()
       setState({ authRequired: false, authUrl: '' })
     }
-    return true
+    return verdict === 'authenticated' ? 'authenticated' : 'unknown'
+  }
+  // The restart response set a short-lived HttpOnly cookie. Exchange it for
+  // the new process's token URL before falling back to the local-only route.
+  if (!resumeExchangeTried) {
+    const resumed = await api.resume()
+    const resumeUrl = tokenUrlOnThisOrigin(resumed?.authUrl ?? '')
+    if (resumeUrl !== '') {
+      resumeExchangeTried = true
+      if ((await api.exchangeToken(resumeUrl)) && (await api.checkIndex()) === 'authenticated') {
+        authExchangeTried = false
+        resumeExchangeTried = false
+        if (state.authRequired) {
+          stopAuthTicker()
+          setState({ authRequired: false, authUrl: '' })
+        }
+        return 'authenticated'
+      }
+      resumeExchangeTried = false
+    }
   }
   const payload = await api.authUrl()
   const fresh = payload?.authUrl ?? ''
@@ -384,31 +459,33 @@ export async function checkAuth(): Promise<boolean> {
         stopAuthTicker()
         setState({ authRequired: false, authUrl: '' })
       }
-      return true
+      return 'authenticated'
     }
   }
-  setState({
-    authRequired: true,
-    authUrl: local !== '' ? local : fresh !== '' ? fresh : state.authUrl,
-  })
-  startAuthTicker()
-  return false
+  noteUnauthorized(local !== '' ? local : fresh !== '' ? fresh : state.authUrl)
+  return 'unauthorized'
+}
+
+/**
+ * Boolean form of {@link probeAuth} for callers that only need "is this page
+ * usable (authenticated or unknown)".
+ *
+ * @returns true when the page is usable (authenticated or unknown).
+ */
+export async function checkAuth(): Promise<boolean> {
+  return (await probeAuth()) !== 'unauthorized'
 }
 
 /** Poll the auth state while the page is stuck on a 401 so the link stays fresh. */
 function startAuthTicker(): void {
   if (authTicker !== null) return
   authTicker = setInterval(() => {
-    void checkAuth().then((authenticated) => {
+    void probeAuth().then((verdict) => {
       // A host can answer the probe a moment before its cookie check settles.
       // Once the retry succeeds, finish the restart instead of leaving the
       // overlay stuck on "DSH 已就绪" with the old 401 note.
-      if (!authenticated || state.phase !== 'ready' || state.reloadAt !== null) return
-      if (state.config?.autoReload === false) {
-        setState({ note: '已重新登录，点击「刷新页面」加载新代码。' })
-        return
-      }
-      scheduleReload()
+      if (verdict !== 'authenticated' || state.reloadAt !== null) return
+      if (state.phase === 'waiting' || state.phase === 'failed') finishReady()
     })
   }, AUTH_RECHECK_MS)
 }
@@ -435,32 +512,47 @@ async function probeOnce(): Promise<void> {
 
   if (ok) {
     // The host answered. Only now is it safe to judge the page's authentication.
-    const authenticated = await checkAuth()
-    setState({ phase: 'ready', helper: null, error: '' })
-    if (!authenticated) {
+    const verdict = await probeAuth()
+    if (verdict === 'authenticated') {
+      finishReady()
+      return
+    }
+    if (prober !== null) {
+      clearTimeout(prober)
+      prober = null
+    }
+    if (verdict === 'unauthorized') {
       // Booting fine but this tab's cookie is gone: a reload would land on the
       // plain-text 401 page, so keep the page alive and show the recovery path.
       // Keep the elapsed ticker running (the wait is not over yet) and leave the
       // auth ticker to retry; a transient 401 must not freeze the count at 7 s.
-      if (prober !== null) {
-        clearTimeout(prober)
-        prober = null
-      }
       setState({
+        phase: 'waiting',
+        helper: null,
+        error: '',
         reloadAt: null,
-        note: state.authUrl !== ''
-          ? '宿主已恢复，但本页面的登录已失效——请用下方「永久入口」重新打开（可收藏）。'
-          : '宿主已恢复，但本页面的登录已失效——请重新登录 DSH（远程页面无法自动换取 token）。',
+        // A 401 during a restart is not a logout yet: keep the "checking"
+        // note instead of telling the user to log in again.
+        note: !state.authRequired
+          ? AUTH_PENDING_NOTE
+          : state.authUrl !== ''
+            ? '宿主已恢复，但本页面的登录已失效——请用下方「永久入口」重新打开（可收藏）。'
+            : '宿主已恢复，但本页面的登录已失效——正在尝试自动恢复；若仍失败，请重新登录 DSH。',
       })
+      startAuthTicker()
       return
     }
-    stopLoops()
-    clearPersisted()
-    if (state.config?.autoReload === false) {
-      setState({ note: '新宿主已就绪，点击「刷新页面」加载新代码。' })
-    } else {
-      scheduleReload()
-    }
+    // Host is up but its index answer is not usable yet; keep waiting and
+    // schedule another probe instead of stopping without a retry.
+    setState({
+      phase: state.phase === 'failed' ? 'failed' : 'waiting',
+      helper: null,
+      error: state.phase === 'failed' ? state.error : '',
+      reloadAt: null,
+      note: '宿主已恢复，正在确认服务状态…',
+    })
+    persist()
+    scheduleProbe(state.phase === 'failed' ? FAILED_PROBE_MS : state.config?.probeIntervalMs ?? 1_200)
     return
   }
 
@@ -554,8 +646,9 @@ export async function refreshConfig(): Promise<RestartConfig | null> {
     return status.config
   } catch (error) {
     if (error instanceof RestartApiError && error.unauthorized) {
-      setState({ authRequired: true })
-      startAuthTicker()
+      // The status call runs during boot too: a restart in flight must not
+      // flip straight to the login card.
+      noteUnauthorized(state.authUrl)
     }
     return null
   }
@@ -662,6 +755,7 @@ export async function decidePending(decision: 'approve' | 'deny'): Promise<void>
 export async function startRestart(reason = '', source = 'web'): Promise<void> {
   if (state.phase === 'requesting' || state.phase === 'waiting') return
   stopLoops()
+  resumeExchangeTried = false
   setState({
     phase: 'requesting',
     startedAt: Date.now(),
@@ -702,6 +796,11 @@ export async function startRestart(reason = '', source = 'web'): Promise<void> {
       note: '宿主没有接受重启请求；正在检测宿主是否仍然健康…',
     })
     if (error instanceof RestartApiError && error.unauthorized) {
+      // The restart itself was refused as unauthenticated: unlike a boot-window
+      // 401, this one must surface the login card right away. probeAuth will
+      // clear it again if the cookie turns out to be valid after all.
+      setState({ authRequired: true, note: '' })
+      startAuthTicker()
       void checkAuth()
     }
     persist()
@@ -720,6 +819,28 @@ export async function checkNow(): Promise<void> {
   }
   setState({ note: '正在检测…' })
   await probeOnce()
+}
+
+/**
+ * React to the browser's connection layer reporting that a Host generation is
+ * reachable again. This only accelerates recovery: the HTTP status probe alone
+ * is enough to finish a restart, so a missing connection event can never leave
+ * the overlay stuck.
+ */
+export function noteConnectionRestored(): void {
+  void api.connected()
+  if (state.phase !== 'waiting' && state.phase !== 'failed') return
+  if (state.startedAt === 0 || state.reloadAt !== null) return
+  void finishAfterConnection()
+}
+
+/** Confirm this tab's cookie against the reconnected host before reloading. */
+async function finishAfterConnection(): Promise<void> {
+  const verdict = await probeAuth()
+  if (verdict !== 'authenticated' || state.authRequired) return
+  if (state.phase !== 'waiting' && state.phase !== 'failed') return
+  if (state.reloadAt !== null) return
+  finishReady()
 }
 
 /** Ask the helper to relaunch after a failed boot. */
@@ -803,9 +924,11 @@ export async function resumeIfPending(): Promise<void> {
     clearRestartFields()
     if (!failed) {
       // A restart was in flight and finished while this tab was away: the page
-      // is running the old bundle, so reload to pick up the new host's code.
+      // may still hold the old auth cookie. Recover it before reloading so the
+      // refresh cannot land on the plain-text 401 page.
+      const authenticated = await checkAuth()
       flashNote('宿主已恢复，上次的重启已经完成。')
-      if (state.config?.autoReload !== false) scheduleReload()
+      if (authenticated && state.config?.autoReload !== false) scheduleReload()
       return
     }
     flashNote('宿主已恢复，已自动清除上次的失败状态。')

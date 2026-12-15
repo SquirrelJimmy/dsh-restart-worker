@@ -17,6 +17,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { access, chmod, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { constants, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -38,6 +39,18 @@ import {
 
 /** Where the host is running: a plain CLI/Web process or DSH Desktop's host. */
 export type RuntimeKind = 'web' | 'desktop'
+
+/**
+ * Why Desktop hosts are never restarted by this plugin.
+ *
+ * DSH Desktop owns the host as a child process: any exit the app did not ask
+ * for is treated as a crash (recovery dialog + crash report), and the app
+ * never adopts the host a restart helper spawns, so the window would end up
+ * talking to a host that is already gone. Restarting the app is the only
+ * supported path there, so the request is refused instead of half-done.
+ */
+export const DESKTOP_RESTART_REFUSAL =
+  'DSH Desktop 由应用托管宿主：插件重启会让应用把宿主退出判定为崩溃并弹出恢复窗口。请退出应用后重新打开，应用会一并重启宿主；Web/CLI 宿主仍可原地重启。'
 
 /** Everything the panel needs to describe the running host. */
 export interface HostInfo {
@@ -389,6 +402,8 @@ export async function buildSpec(options: {
 export interface RestartOutcome {
   ok: boolean
   error: string
+  /** One-shot grant for the page that asked for this restart. */
+  resumeToken: string
   helperPid: number | null
   logFile: string
   statusFile: string
@@ -405,6 +420,67 @@ export interface RestartOutcome {
    * in launchd mode the helper kickstart terminates this process.
    */
   commit: () => Promise<void>
+}
+
+interface ResumeGrant {
+  version: 1
+  token: string
+  oldPid: number
+  createdAt: number
+  expiresAt: number
+}
+
+const RESUME_GRANT_TTL_MS = 10 * 60_000
+
+function resumeGrantPath(): string {
+  return join(restartHome(), 'resume-grant.json')
+}
+
+/**
+ * Mint a short-lived capability for the page that initiated a restart.
+ *
+ * The value is delivered as an HttpOnly cookie on the restart response. The
+ * replacement host reads the same file and can exchange the cookie for its
+ * own launch-token URL without exposing that URL to an unauthenticated remote
+ * caller.
+ */
+export async function issueResumeGrant(oldPid: number): Promise<string> {
+  await ensureLayout()
+  const token = randomBytes(32).toString('base64url')
+  const now = Date.now()
+  const grant: ResumeGrant = {
+    version: 1,
+    token,
+    oldPid,
+    createdAt: now,
+    expiresAt: now + RESUME_GRANT_TTL_MS,
+  }
+  const file = resumeGrantPath()
+  await writeFile(file, JSON.stringify(grant), { mode: 0o600 })
+  await chmod(file, 0o600).catch(() => undefined)
+  return token
+}
+
+/** Validate a resume cookie against the grant written by the previous host. */
+export async function verifyResumeGrant(token: string): Promise<boolean> {
+  if (token === '') return false
+  try {
+    const raw = await readFile(resumeGrantPath(), 'utf8')
+    const grant = JSON.parse(raw) as Partial<ResumeGrant>
+    if (
+      grant.version !== 1 ||
+      typeof grant.token !== 'string' ||
+      typeof grant.expiresAt !== 'number' ||
+      grant.expiresAt < Date.now()
+    ) {
+      return false
+    }
+    const expected = Buffer.from(grant.token)
+    const actual = Buffer.from(token)
+    return expected.length === actual.length && timingSafeEqual(expected, actual)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -454,6 +530,7 @@ export async function requestRestart(options: {
   const fail = (error: string, helperPid: number | null = null): RestartOutcome => ({
     ok: false,
     error,
+    resumeToken: '',
     helperPid,
     logFile: spec.logFile,
     statusFile: spec.statusFile,
@@ -469,6 +546,12 @@ export async function requestRestart(options: {
   // `launchd` forced but no job found: refuse instead of silently doing something else.
   if (forcedLaunchd && job === null) {
     return fail('配置 restartMode=launchd，但没有检测到管理本宿主的 launchd 任务（XPC_SERVICE_NAME 未设置或 launchctl print 失败）')
+  }
+
+  // Desktop owns its host: killing it only makes the app show its crash
+  // recovery dialog and leaves the helper's host orphaned (see the constant).
+  if (desktop) {
+    return fail(DESKTOP_RESTART_REFUSAL)
   }
 
   const helper = helperPath()
@@ -504,11 +587,13 @@ export async function requestRestart(options: {
 
   record.helperPid = helperPid
   await appendHistory(record, config.historyLimit).catch(() => undefined)
+  const resumeToken = await issueResumeGrant(process.pid).catch(() => '')
 
   const exitInMs = options.exitDelayMs ?? 700
   return {
     ok: true,
     error: '',
+    resumeToken,
     helperPid,
     logFile: spec.logFile,
     statusFile: spec.statusFile,
@@ -564,6 +649,37 @@ export async function readHelperStatus(): Promise<{ status: HelperStatus | null;
   } catch {
     return { status: null, alive: false, ageMs: null }
   }
+}
+
+/**
+ * Mark a stale helper status as finished after the browser reconnects.
+ *
+ * In a container setup the detached helper dies with the old container, so it
+ * cannot write its final `ready` record. The new Host can finish that record
+ * once the page's connection service reports the new Host generation.
+ */
+export async function markRestartConnected(): Promise<boolean> {
+  const current = await readHelperStatus()
+  const status = current.status
+  if (status === null || current.alive || status.phase !== 'waiting-ready') return false
+  const started = typeof status.startedAt === 'string' ? Date.parse(status.startedAt) : Number.NaN
+  const now = Date.now()
+  const elapsedMs = Number.isFinite(started) ? now - started : status.elapsedMs
+  await writeFile(
+    statusPath(),
+    JSON.stringify(
+      {
+        ...status,
+        phase: 'ready',
+        readyAt: new Date(now).toISOString(),
+        elapsedMs,
+        bootMs: elapsedMs,
+      },
+      null,
+      2,
+    ),
+  )
+  return true
 }
 
 /** A log tail plus the lines that look like errors. */

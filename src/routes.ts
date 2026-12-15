@@ -8,8 +8,10 @@
  *   GET  /status          host + live helper + config, plus the last restarts
  *   GET  /probe           tiny liveness probe the page polls while reconnecting
  *   GET  /auth            this process's fresh token URL (local tab recovery)
+ *   GET  /resume          one-shot recovery for the page that asked for restart
  *   GET  /goto            local-only redirect through the current token
  *   POST /restart         a panel click: hand the restart to the detached helper, then exit
+ *   POST /connected       the page's connection service reached the new Host
  *   GET  /approval        the restart request an agent filed, waiting for the user
  *   POST /approval        the user's decision (approve → restart, deny → drop it)
  *   GET  /logs            boot-log tail (and the lines that look like errors)
@@ -36,10 +38,12 @@ import {
   hostInfo,
   launchdInfo,
   listLogs,
+  markRestartConnected,
   newestLogFile,
   readHelperStatus,
   requestRestart,
   tailFile,
+  verifyResumeGrant,
   type HelperStatus,
   type HostInfo,
   type RuntimeKind,
@@ -56,8 +60,10 @@ export const RESTART_API = {
   status: '/api/dsh-restart/status',
   probe: '/api/dsh-restart/probe',
   auth: '/api/dsh-restart/auth',
+  resume: '/api/dsh-restart/resume',
   goto: '/api/dsh-restart/goto',
   restart: '/api/dsh-restart/restart',
+  connected: '/api/dsh-restart/connected',
   approval: '/api/dsh-restart/approval',
   logs: '/api/dsh-restart/logs',
   history: '/api/dsh-restart/history',
@@ -158,6 +164,33 @@ function isLocalTokenRequest(request: IncomingMessage): boolean {
     if (request.headers[name] !== undefined) return false
   }
   return isSameOriginRequest(request)
+}
+
+const RESUME_COOKIE = 'dsh-restart-resume'
+
+/** Read one cookie without pulling in a parser dependency. */
+function readCookie(request: IncomingMessage, name: string): string {
+  const header = request.headers.cookie
+  if (header === undefined) return ''
+  for (const part of header.split(';')) {
+    const separator = part.indexOf('=')
+    if (separator < 0 || part.slice(0, separator).trim() !== name) continue
+    try {
+      return decodeURIComponent(part.slice(separator + 1).trim())
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
+/** Hand the initiating page a short-lived, HttpOnly resume capability. */
+function setResumeCookie(response: ServerResponse, token: string): void {
+  if (token === '') return
+  response.setHeader(
+    'set-cookie',
+    `${RESUME_COOKIE}=${encodeURIComponent(token)}; Path=${RESTART_API.resume}; Max-Age=600; HttpOnly; SameSite=Lax`,
+  )
 }
 
 /** Build an HTTP origin, bracketing IPv6 literals when needed. */
@@ -396,6 +429,32 @@ export function makeRoutes(deps: RouteContext): WebRoute[] {
     },
     {
       kind: 'exact' as const,
+      path: RESTART_API.resume,
+      auth: 'anonymous' as const,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (!isSameOriginRequest(req)) {
+          writeJson(res, 403, { error: 'forbidden: cross-origin request' })
+          return
+        }
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          writeJson(res, 405, { error: `method not allowed: ${req.method}` })
+          return
+        }
+        const token = readCookie(req, RESUME_COOKIE)
+        if (!(await verifyResumeGrant(token))) {
+          writeJson(res, 403, { error: 'restart resume grant is missing or expired' })
+          return
+        }
+        writeJson(res, 200, {
+          ok: true,
+          authUrl: currentAuthUrl(),
+          origin: deps.url,
+          pid: process.pid,
+        })
+      },
+    },
+    {
+      kind: 'exact' as const,
       path: RESTART_API.goto,
       auth: 'anonymous' as const,
       handler: (req: IncomingMessage, res: ServerResponse) => {
@@ -506,6 +565,7 @@ export function makeRoutes(deps: RouteContext): WebRoute[] {
           writeJson(res, 500, { ...outcome, ok: false, error: outcome.error })
           return
         }
+        setResumeCookie(res, outcome.resumeToken)
         writeJson(res, 202, {
           ok: true,
           helperPid: outcome.helperPid,
@@ -520,6 +580,16 @@ export function makeRoutes(deps: RouteContext): WebRoute[] {
         })
         // The reply is on the wire now; only then hand the host over.
         void outcome.commit()
+      },
+    },
+    {
+      kind: 'exact' as const,
+      path: RESTART_API.connected,
+      auth: 'required' as const,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (!guard(req, res, 'POST')) return
+        const marked = await markRestartConnected()
+        writeJson(res, 200, { ok: true, marked })
       },
     },
     {
@@ -593,6 +663,7 @@ export function makeRoutes(deps: RouteContext): WebRoute[] {
           writeJson(res, 500, { ok: false, approved: true, error: outcome.error, approval: verdict.approval })
           return
         }
+        setResumeCookie(res, outcome.resumeToken)
         writeJson(res, 202, {
           ok: true,
           approved: true,

@@ -15,6 +15,7 @@
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 
 import { mountRestartOverlay } from './overlay.tsx'
@@ -30,7 +31,7 @@ import * as restartState from './state.ts'
 export { restartState as __test }
 
 /** Required services. */
-export const inject = ['slots']
+export const inject = ['slots', 'connection']
 
 /**
  * Register the settings card, mount the sidebar entry and the overlay.
@@ -88,5 +89,28 @@ export function apply(ctx: ClientContext): void {
     mountRestartOverlay()
   } catch (error) {
     console.warn('[dsh-restart] overlay mount failed:', error)
+  }
+  try {
+    // The connection service is the browser's own liveness signal. Track the
+    // transition connected → not connected → connected; the last edge is a new
+    // Host generation, so the in-flight restart can reload without waiting for
+    // the status/auth probes to agree.
+    const connection = typeof (ctx as { get?: unknown }).get === 'function'
+      ? (ctx.get('connection') as ConnectionHandle | undefined)
+      : undefined
+    if (connection !== undefined) {
+      let previous = connection.state.getSnapshot()
+      if (previous === 'connected') restartState.noteConnectionRestored()
+      const off = connection.state.subscribe(() => {
+        const current = connection.state.getSnapshot()
+        if (current === 'connected' && previous !== 'connected') {
+          restartState.noteConnectionRestored()
+        }
+        previous = current
+      })
+      ctx.effect(() => off)
+    }
+  } catch (error) {
+    console.warn('[dsh-restart] connection watcher failed:', error)
   }
 }

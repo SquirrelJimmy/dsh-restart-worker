@@ -289,6 +289,16 @@ export class RestartApi {
     return request<ProbePayload>('/api/dsh-restart/probe', {}, timeoutMs)
   }
 
+  /** Tell the Host that the page's connection service reached this generation. */
+  async connected(timeoutMs = 4_000): Promise<boolean> {
+    try {
+      await request<{ ok: boolean }>('/api/dsh-restart/connected', { method: 'POST' }, timeoutMs)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /**
    * This process's fresh launch-token URL.
    *
@@ -300,6 +310,21 @@ export class RestartApi {
   async authUrl(timeoutMs = 2_500): Promise<AuthPayload | null> {
     try {
       return await request<AuthPayload>('/api/dsh-restart/auth', {}, timeoutMs)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Fresh launch-token URL for the page that initiated the current restart.
+   *
+   * The route is anonymous but requires the short-lived HttpOnly resume cookie
+   * set on the restart response. It is therefore safe for a remote page, unlike
+   * `authUrl()` which is restricted to loopback.
+   */
+  async resume(timeoutMs = 2_500): Promise<AuthPayload | null> {
+    try {
+      return await request<AuthPayload>('/api/dsh-restart/resume', {}, timeoutMs)
     } catch {
       return null
     }

@@ -135,11 +135,11 @@ export function SidebarRestartAction({ wide, children }: SidebarRestartActionPro
         ref={buttonRef}
         type="button"
         className={wide ? `${css.trigger} ${css.wide}` : css.trigger}
-        aria-label={desktop ? '重启 DSH Host' : '重启 DSH'}
+        aria-label={desktop ? 'DSH Host 状态' : '重启 DSH'}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? 'dsh-restart-popover' : undefined}
-        title={desktop ? '重启 DSH Host' : '重启 DSH'}
+        title={desktop ? 'DSH Host 状态（桌面端请退出应用后重新打开来重启）' : '重启 DSH'}
         onClick={() => {
           setOpen((current) => !current)
         }}

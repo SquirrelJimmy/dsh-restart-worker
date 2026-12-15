@@ -15,6 +15,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { fetchHelperReport } from './api.ts'
 import {
+  AUTH_PENDING_NOTE,
   checkNow,
   dismiss,
   installSelfHealWatchers,
@@ -69,6 +70,9 @@ const CSS = [
   'border-radius:var(--dsw-radius-md);border:1px solid ' + DANGER + ';background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent)}',
   '.dshrst-root .dshrst-auth a{color:' + ACCENT + ';font-weight:600;word-break:break-all}',
   '.dshrst-root .dshrst-auth code{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all}',
+  '.dshrst-root .dshrst-pending{display:flex;flex-direction:column;gap:6px;padding:10px 12px;',
+  'border-radius:var(--dsw-radius-md);border:0.5px solid var(--dsw-alias-border-l2);background:color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent)}',
+  '.dshrst-root .dshrst-pending a{color:' + ACCENT + ';font-weight:600;word-break:break-all}',
   // Explicit dark palette for the overlay. The overlay is mounted on body,
   // outside the shell's React tree, so a stale or partial token set must not
   // leave a white card with light text.
@@ -84,6 +88,7 @@ const CSS = [
   'body[data-ds-dark-theme] .dshrst-root .dshrst-step{border-color:var(--dsw-alias-border-l3,#3a424d)}',
   'body[data-ds-dark-theme] .dshrst-root .dshrst-step.on{border-color:var(--dsw-alias-brand-primary,#2f81f7);color:var(--dsw-alias-brand-primary,#2f81f7)}',
   'body[data-ds-dark-theme] .dshrst-root .dshrst-auth{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#f85149) 10%,transparent);border-color:var(--dsw-alias-state-error-primary,#f85149)}',
+  'body[data-ds-dark-theme] .dshrst-root .dshrst-pending{border-color:var(--dsw-alias-border-l2,#30363d)}',
   'body[data-ds-dark-theme] .dshrst-root .dshrst-err{color:var(--dsw-alias-state-error-primary,#f85149)}',
 ].join('')
 
@@ -223,7 +228,7 @@ function Overlay() {
           <strong style={{ fontSize: 15 }}>{titleOf(state)}</strong>
           {state.phase === 'idle' ? null : (
             <span className="dshrst-muted" style={{ marginLeft: 'auto' }}>
-              已等待 {human(state.elapsedMs)}
+              {state.authRequired ? '等待登录' : `已等待 ${human(state.elapsedMs)}`}
             </span>
           )}
         </div>
@@ -275,6 +280,17 @@ function Overlay() {
                   </a>
                 </>
               )}
+            </div>
+          ) : null}
+
+          {!state.authRequired && state.note === AUTH_PENDING_NOTE ? (
+            <div className="dshrst-pending">
+              <div className="dshrst-muted">
+                页面仍在自动重试，认证就绪后会自行刷新；也可以先打开登录入口手动登录。
+              </div>
+              <a href={authUrl !== '' ? authUrl : '/'} target="_top" rel="noreferrer">
+                打开登录入口
+              </a>
             </div>
           ) : null}
 
